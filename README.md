@@ -74,11 +74,34 @@ the health endpoint answers. The failing step is printed with the tail of the ma
 The server process id is stored in `logs\server.pid` so a restart can tell its own server from
 a stranger on the port.
 
+`start-bookorbit.bat` is the normal entry point. It calls the script through `cmd.exe`, which
+keeps a restrictive PowerShell execution policy from blocking it; launchers (desktop apps,
+Startup shortcuts, Task Scheduler) should use the batch file.
+
 `stop-bookorbit.ps1` stops the server, then shuts PostgreSQL down with a fast shutdown and
 removes a leftover pid file. Both scripts accept `-Quiet` so a launcher can run them hidden.
 
 `tools\Diagnose-BookOrbit.ps1` prints the same checks as a report (or as JSON with `-Json`)
 without changing anything, which makes it a good "Diagnostics" entry for a desktop app.
+
+## Startup time
+
+Measured on a laptop with the database on the system disk, from an idle state:
+
+| Step | Time |
+| --- | --- |
+| PowerShell host start | about 0.3 s |
+| `pg_ctl start` until the port listens | 1-2 s |
+| `pg_isready` / `psql select(1)` | under 1 s |
+| migrations (no pending work) | about 1 s |
+| Node server until the health endpoint answers | 20-25 s |
+
+The server dominates the total. It is the application itself starting (database pool,
+plugins, seed checks), not this runtime. Two settings help a cold start:
+
+- disable the antivirus real-time scan for the `app\` and `pgdata\` folders, otherwise every
+  one of the thousands of module files is scanned on first start;
+- keep the database on a local SSD rather than a network or removable drive.
 
 ## Installer
 

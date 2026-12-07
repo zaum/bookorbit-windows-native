@@ -109,26 +109,49 @@ function Test-PgQuery {
     if (-not $databaseUrl) { return $true }
     $user = 'bookorbit'
     $password = ''
-    if ($databaseUrl -match '^postgres(?:ql)?://([^:@/]+)(?::([^@]*))?@') {
-        $user = [System.Uri]::UnescapeDataString($Matches[1])
-        if ($Matches[2]) { $password = [System.Uri]::UnescapeDataString($Matches[2]) }
+    # The env file can contain more than one URL; take the first matching one.
+    $match = [regex]::Matches("$databaseUrl", 'postgres(?:ql)?://([^:@/\s]+)(?::([^@\s]*))?@') | Select-Object -First 1
+    if ($match) {
+        $user = [System.Uri]::UnescapeDataString($match.Groups[1].Value)
+        if ($match.Groups[2].Success) { $password = [System.Uri]::UnescapeDataString($match.Groups[2].Value) }
     }
     $previous = $env:PGPASSWORD
     $env:PGPASSWORD = $password
     try {
-        # A server that has just started accepts the socket before the databases are
-        # ready, so retry for a few seconds instead of failing on the first answer.
+        # pg_isready is the cheap readiness check; psql confirms a real query answer.
+        $isReady = Join-Path (Join-Path $Root 'pgsql\bin') 'pg_isready.exe'
+        if (Test-Path -LiteralPath $isReady) {
+            for ($i = 0; $i -lt 10; $i++) {
+                $ready = & $isReady -h 127.0.0.1 -p $PgPort -q 2>&1
+                if ($LASTEXITCODE -eq 0) { break }
+                Start-Sleep -Milliseconds 500
+            }
+        }
         for ($i = 0; $i -lt 10; $i++) {
             $stdout = Join-Path $LogDir ("pg-query-{0}.out" -f $PID)
             $stderr = Join-Path $LogDir ("pg-query-{0}.err" -f $PID)
             try {
                 $process = Start-Process -FilePath $psql `
                     -ArgumentList @('-h', '127.0.0.1', '-p', "$PgPort", '-U', $user, '-d', 'postgres',
-                        '-tAc', 'select(1)', '-w', '-v', 'ON_ERROR_STOP=1') `
-                    -RedirectStandardOutput $stdout -RedirectStandardError $stderr -NoNewWindow -PassThru -Wait
+                        '-w', '-v', 'ON_ERROR_STOP=1', '-tAc', 'select(1)') `
+                    -RedirectStandardOutput $stdout -RedirectStandardError $stderr -NoNewWindow -PassThru
+                $finished = $process.WaitForExit(5000)
                 $answer = ''
                 if (Test-Path -LiteralPath $stdout) { $answer = (Get-Content -LiteralPath $stdout -Raw -ErrorAction SilentlyContinue) }
-                if ($process.ExitCode -eq 0 -and "$answer".Trim() -eq '1') { return $true }
+                if ($finished -and $process.ExitCode -eq 0 -and "$answer".Trim() -eq '1') { return $true }
+                # The exit code is not reliable after WaitForExit on every PowerShell host;
+                # the plain answer is, so accept it when the process finished.
+                if ($finished -and "$answer".Trim() -eq '1') { return $true }
+                $errorText = ''
+                if (Test-Path -LiteralPath $stderr) { $errorText = "$(Get-Content -LiteralPath $stderr -Raw -ErrorAction SilentlyContinue)".Trim() }
+                Write-Step ("Database check attempt {0}: finished={1} exit={2} answer='{3}' error='{4}'" -f `
+                    ($i + 1), $finished, $process.ExitCode, "$answer".Trim(), $errorText)
+                if (-not $finished) {
+                    Write-Step 'The database check did not finish in 5 seconds; stopping it and trying again.'
+                    Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+                }
+            } catch {
+                # keep trying until the server reports ready
             } finally {
                 Remove-Item -LiteralPath $stdout, $stderr -Force -ErrorAction SilentlyContinue
             }
@@ -139,7 +162,6 @@ function Test-PgQuery {
         $env:PGPASSWORD = $previous
     }
 }
-
 function Test-Health {
     try {
         $response = Invoke-WebRequest -Uri $HealthUrl -UseBasicParsing -TimeoutSec 4 -ErrorAction Stop
