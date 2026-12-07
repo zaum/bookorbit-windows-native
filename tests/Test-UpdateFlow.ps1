@@ -47,7 +47,7 @@ function New-Sandbox {
     Set-Content -LiteralPath (Join-Path $Path 'version.txt') -Value '3.12.0' -Encoding ASCII
     Add-Content -LiteralPath (Join-Path $Path 'bookorbit.env') -Value @(
         'PORT=3999',
-        'DATABASE_URL=postgres://bookorbit:secret@localhost:5433/bookorbit'
+        'DATABASE_URL=postgres://bookorbit:test-only@localhost:5433/bookorbit'
     ) -Encoding UTF8
     Set-Content -LiteralPath (Join-Path $Path 'app\dist\main.js') -Value '// old version' -Encoding UTF8
     Set-Content -LiteralPath (Join-Path $Path 'app\dist\scripts\migrate.js') -Value 'process.exit(0)' -Encoding UTF8
