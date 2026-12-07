@@ -42,8 +42,17 @@ if (Test-Path -LiteralPath $modulePath) {
     try { $paths = Get-BoNativePaths -Root $Root } catch { $paths = $null }
 }
 
+$script:TimingStart = [System.Diagnostics.Stopwatch]::StartNew()
+function Write-Timing {
+    param([string]$Message)
+    if ($env:BOOKORBIT_TIMING -eq '1') {
+        Write-Host ("  timing {0,6:N2} s  {1}" -f $script:TimingStart.Elapsed.TotalSeconds, $Message)
+    }
+}
+
 function Write-Step {
     param([string]$Message)
+    Write-Timing $Message
     if (-not $Quiet) { Write-Host $Message }
 }
 
@@ -172,8 +181,23 @@ function Test-Health {
 }
 
 function Get-ServerProcess {
+    # The pid file answers this in milliseconds. A WMI query takes seconds on a busy
+    # machine, so it is only used when the pid file is missing or stale.
+    $pidFile = Join-Path $LogDir 'server.pid'
+    if (Test-Path -LiteralPath $pidFile) {
+        $recorded = 0
+        try { $recorded = [int]((Get-Content -LiteralPath $pidFile -TotalCount 1).Trim()) } catch { $recorded = 0 }
+        if ($recorded -gt 0) {
+            $process = Get-Process -Id $recorded -ErrorAction SilentlyContinue
+            if ($process -and $process.ProcessName -eq 'node') {
+                return [pscustomobject]@{ ProcessId = $process.Id }
+            }
+        }
+        Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
+    }
+
     $processes = @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -match 'dist[\\/]main\.js' })
+        Where-Object { $_.CommandLine -match 'dist[\\/](main|bundle)\.js' })
     if ($processes.Count -eq 0) { return $null }
     return $processes[0]
 }
@@ -204,11 +228,14 @@ if (Test-Health) {
     exit 0
 }
 
+Write-Timing 'env file read next'
 $envValues = Read-EnvFile -Path $EnvFile
+Write-Timing 'env file read done'
 foreach ($key in $envValues.Keys) {
     [Environment]::SetEnvironmentVariable($key, $envValues[$key], 'Process')
 }
 
+Write-Timing 'before cluster check'
 $pgData = Join-Path $Root 'pgdata'
 if (-not (Test-Path -LiteralPath (Join-Path $pgData 'PG_VERSION'))) {
     Write-Failure "The database cluster is missing: $pgData"
@@ -262,9 +289,27 @@ try {
             Write-Failure 'Node.js was not found on PATH. Install Node.js 24 or add it to PATH.'
             exit 1
         }
+
+        # A prebuilt single-file bundle starts in seconds: Node opens one file instead of
+        # tens of thousands of module files. It is used only while it is not older than
+        # the sources it was built from.
+        $entry = 'dist/main.js'
+        $bundle = Join-Path $App 'dist\bundle.js'
+        $mainJs = Join-Path $App 'dist\main.js'
+        if ((Test-Path -LiteralPath $bundle) -and (Test-Path -LiteralPath $mainJs)) {
+            $bundleTime = (Get-Item -LiteralPath $bundle).LastWriteTimeUtc
+            $mainTime = (Get-Item -LiteralPath $mainJs).LastWriteTimeUtc
+            if ($bundleTime -ge $mainTime) {
+                $entry = 'dist/bundle.js'
+                Write-Step 'Using the prebuilt server bundle.'
+            } else {
+                Write-Step 'The server bundle is older than the sources, starting normally.'
+            }
+        }
+
         # The launcher shell must not kill the server when it exits: start it detached.
         $started = Start-Process -FilePath $node.Source `
-            -ArgumentList @('dist/main.js') `
+            -ArgumentList @($entry) `
             -WorkingDirectory $App `
             -WindowStyle Hidden `
             -RedirectStandardOutput $OutLog `

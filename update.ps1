@@ -138,6 +138,23 @@ function Install-NewApp {
         throw 'The new build did not arrive in the app folder.'
     }
     Write-UpdateLog "new app installed at $($paths.App)"
+
+    # Rebuild the single-file bundle so the next start is fast. A failure here is not
+    # fatal: the start script falls back to dist\main.js when the bundle is missing.
+    $bundleTool = Join-Path $paths.Root 'tools\Build-Bundle.ps1'
+    if (Test-Path -LiteralPath $bundleTool) {
+        try {
+            Write-UpdateLog 'building the server bundle'
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bundleTool -Root $paths.Root | Out-Null
+            if (Test-Path -LiteralPath (Join-Path $paths.App 'dist\bundle.js')) {
+                Write-UpdateLog 'server bundle built'
+            } else {
+                Write-UpdateLog 'the bundle was not produced, the next start uses dist\main.js' 'WARN'
+            }
+        } catch {
+            Write-UpdateLog "bundling failed: $($_.Exception.Message)" 'WARN'
+        }
+    }
 }
 
 function Restore-PreviousApp {

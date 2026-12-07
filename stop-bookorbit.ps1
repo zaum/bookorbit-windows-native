@@ -42,7 +42,7 @@ function Test-Port {
 }
 
 $servers = @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
-    Where-Object { $_.CommandLine -match 'dist[\\/]main\.js' })
+    Where-Object { $_.CommandLine -match 'dist[\\/](main|bundle)\.js' })
 
 if ($servers.Count -eq 0) {
     Write-Step 'The BookOrbit server is already stopped.'
@@ -53,7 +53,7 @@ if ($servers.Count -eq 0) {
     }
     for ($i = 0; $i -lt 20; $i++) {
         $left = @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
-            Where-Object { $_.CommandLine -match 'dist[\\/]main\.js' })
+            Where-Object { $_.CommandLine -match 'dist[\\/](main|bundle)\.js' })
         if ($left.Count -eq 0) { break }
         Start-Sleep -Milliseconds 250
     }

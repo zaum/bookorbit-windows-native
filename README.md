@@ -90,28 +90,50 @@ Measured on a laptop with the database on the system disk, from an idle state:
 
 | Step | Time |
 | --- | --- |
-| Desktop app until the Dashboard is shown, cold | about 22 s |
+| Desktop app until the Dashboard is shown, cold | about 14-19 s |
 | PowerShell host start | about 0.3 s |
-| `pg_ctl start` until the port listens | 1-2 s |
+| `pg_ctl start` until the port listens | 1-3 s |
 | `pg_isready` / `psql select(1)` | under 1 s |
 | migrations (no pending work) | about 1 s |
-| Node server until the health endpoint answers | 15-20 s |
+| Node server until the health endpoint answers, from the bundle | about 5.5 s |
 | Closing the window until every process is gone | about 2 s |
 
-The server dominates the total. It is the application itself starting (database pool,
-plugins, seed checks), not this runtime. Three settings help a cold start:
+## The server bundle
+
+Starting the compiled server means opening tens of thousands of files in `app\node_modules`.
+On Windows every one of those opens is checked by the antivirus real-time scanner: reading
+the 44,000 files of `app\` took 30 seconds on the first pass and 107 seconds on the second,
+on an NVMe drive. That is why the plain `dist\main.js` start varied between 12 and 26 seconds.
+
+`tools\Build-Bundle.ps1` bundles `dist\main.js` into a single `dist\bundle.js` with esbuild
+(native modules, WebAssembly payloads and optional peer packages stay outside). Node then
+opens a few files instead of tens of thousands: the server phase drops to about 5.5 seconds.
+
+The start script uses the bundle only while it is not older than `dist\main.js`, so an update
+that replaces the app falls back to the plain entry point until the bundle is rebuilt. The
+updater rebuilds it automatically after installing a new build.
+
+The bundler is not part of the runtime. Install it once on the machine that builds releases:
+
+```powershell
+npm install esbuild --prefix C:\BookOrbitNative\tools\bundler
+.\tools\Build-Bundle.ps1
+```
+
+Three settings further help a cold start:
 
 - address the server as `127.0.0.1`, never as `localhost`. The server listens on IPv4 only,
   while `localhost` resolves to IPv6 first, and every check that takes that path spends about
   2.3 seconds before falling back;
-- exclude the `app\` and `pgdata\` folders from the antivirus real-time scan, otherwise every
-  one of the 44,000 module files is scanned on first start (run in an administrator shell):
+- exclude the installation folder from the antivirus real-time scan. The whole folder also
+  covers `pgsql\bin`, whose processes are scanned on every start (run in an administrator
+  shell):
 
   ```powershell
-  Add-MpPreference -ExclusionPath 'C:\BookOrbitNative\app', 'C:\BookOrbitNative\pgdata'
+  Add-MpPreference -ExclusionPath 'C:\BookOrbitNative'
   ```
 
-  Undo with `Remove-MpPreference -ExclusionPath` and the same paths.
+  Undo with `Remove-MpPreference -ExclusionPath 'C:\BookOrbitNative'`.
 - keep the database on a local SSD rather than a network or removable drive.
 
 ## Installer

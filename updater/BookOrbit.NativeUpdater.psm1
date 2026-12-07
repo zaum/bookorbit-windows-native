@@ -231,7 +231,7 @@ function Stop-BoPostgres {
 
 function Get-BoServerProcesses {
     Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -match 'dist[\\/]main\.js' }
+        Where-Object { $_.CommandLine -match 'dist[\\/](main|bundle)\.js' }
 }
 
 function Stop-BoServer {
@@ -343,7 +343,7 @@ function Get-BoServerState {
     $process = $null
     if ($recordedPid -gt 0) {
         $process = Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
-            Where-Object { $_.ProcessId -eq $recordedPid -and $_.CommandLine -match 'dist[\\/]main\.js' }
+            Where-Object { $_.ProcessId -eq $recordedPid -and $_.CommandLine -match 'dist[\\/](main|bundle)\.js' }
     }
     if (-not $process) {
         $process = @(Get-BoServerProcesses) | Select-Object -First 1
