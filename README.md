@@ -64,6 +64,22 @@ the library folder is only ever read.
 
 Every script prints what it does and exits non-zero on failure.
 
+## Startup checks
+
+`start-bookorbit.ps1` checks the chain instead of assuming it: the env file exists, port 3000
+is not held by another program, a `postmaster.pid` that names a process which no longer exists
+is recognised and removed (or, when the port is busy without a PostgreSQL process, reported as
+taken by another program), PostgreSQL answers a real query, the server process is running and
+the health endpoint answers. The failing step is printed with the tail of the matching log.
+The server process id is stored in `logs\server.pid` so a restart can tell its own server from
+a stranger on the port.
+
+`stop-bookorbit.ps1` stops the server, then shuts PostgreSQL down with a fast shutdown and
+removes a leftover pid file. Both scripts accept `-Quiet` so a launcher can run them hidden.
+
+`tools\Diagnose-BookOrbit.ps1` prints the same checks as a report (or as JSON with `-Json`)
+without changing anything, which makes it a good "Diagnostics" entry for a desktop app.
+
 ## Installer
 
 [INSTALLER.md](INSTALLER.md) describes how this runtime could be shipped as a single
@@ -74,10 +90,11 @@ Windows installer: package contents, wizard steps, layout, limitations and the w
 ```
 .\tests\Test-NativeUpdater.ps1   # files, syntax, version logic, release feed, health
 .\tests\Test-UpdateFlow.ps1      # full update and rollback in a throwaway sandbox
+.\tests\Test-StalePid.ps1        # dead postmaster.pid and server pid handling
 ```
 
-The flow test never touches the live installation or database: it uses a temporary copy,
-a local release feed and a stub `node.exe`.
+The flow and pid tests never touch the live installation or database: they use a temporary
+copy, a local release feed and a stub `node.exe`.
 
 ## Notes
 

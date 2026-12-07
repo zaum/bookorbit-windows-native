@@ -4,17 +4,22 @@
     Starts the native BookOrbit server in the background.
 
 .DESCRIPTION
-    Loads bookorbit.env, ensures PostgreSQL runs, applies pending migrations and starts
-    the NestJS server as a detached Node process. The call returns as soon as the server
-    answers the health endpoint, so callers (the desktop app, Task Scheduler) can rely on
-    a ready service.
+    Loads bookorbit.env, checks the services step by step (ports, stale process ids,
+    PostgreSQL answers queries, the server answers the health endpoint), starts what is
+    missing, applies pending migrations and starts the NestJS server as a detached Node
+    process. Every failing step prints one readable line and exits non-zero, so callers
+    (the desktop app, Task Scheduler) can report a concrete cause.
 
 .PARAMETER TimeoutSeconds
     How long to wait for the health endpoint. Defaults to 180 seconds.
+
+.PARAMETER Quiet
+    Suppresses the progress messages; errors are still printed.
 #>
 [CmdletBinding()]
 param(
-    [int]$TimeoutSeconds = 180
+    [int]$TimeoutSeconds = 180,
+    [switch]$Quiet
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,8 +30,27 @@ $LogDir = Join-Path $Root 'logs'
 $OutLog = Join-Path $LogDir 'app.log'
 $ErrLog = Join-Path $LogDir 'app.err.log'
 $HealthUrl = 'http://localhost:3000/api/v1/health'
+$PgPort = 5433
+$ServerPort = 3000
 
 New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
+
+$modulePath = Join-Path $Root 'updater\BookOrbit.NativeUpdater.psm1'
+$paths = $null
+if (Test-Path -LiteralPath $modulePath) {
+    Import-Module $modulePath -Force
+    try { $paths = Get-BoNativePaths -Root $Root } catch { $paths = $null }
+}
+
+function Write-Step {
+    param([string]$Message)
+    if (-not $Quiet) { Write-Host $Message }
+}
+
+function Write-Failure {
+    param([string]$Message)
+    Write-Host $Message -ForegroundColor Red
+}
 
 function Read-EnvFile {
     param([string]$Path)
@@ -38,6 +62,84 @@ function Read-EnvFile {
     return $values
 }
 
+function Test-Port {
+    param([int]$Port)
+    try {
+        $client = New-Object System.Net.Sockets.TcpClient
+        $connected = $client.ConnectAsync('127.0.0.1', $Port).Wait(800)
+        $client.Dispose()
+        return $connected
+    } catch {
+        return $false
+    }
+}
+
+function Get-PostgresProcess {
+    param([string]$PgData)
+
+    $pidFile = Join-Path $PgData 'postmaster.pid'
+    if (-not (Test-Path -LiteralPath $pidFile)) { return $null }
+    $recordedPid = 0
+    try { $recordedPid = [int]((Get-Content -LiteralPath $pidFile -TotalCount 1).Trim()) } catch { return $null }
+    if ($recordedPid -le 0) { return $null }
+    return Get-Process -Id $recordedPid -ErrorAction SilentlyContinue |
+        Where-Object { $_.ProcessName -eq 'postgres' }
+}
+
+function Clear-StalePgPid {
+    param([string]$PgData)
+
+    $pidFile = Join-Path $PgData 'postmaster.pid'
+    if (-not (Test-Path -LiteralPath $pidFile)) { return }
+    if (Get-PostgresProcess -PgData $PgData) { return }
+    if (Test-Port -Port $PgPort) {
+        throw "Port $PgPort is open, but no PostgreSQL process holds the cluster in $PgData. Another program is using the port; close it and start BookOrbit again."
+    }
+    Write-Step "Removing a stale postmaster.pid (its process no longer exists)."
+    Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
+}
+
+function Test-PgQuery {
+    param([hashtable]$Env)
+
+    $psql = Join-Path (Join-Path $Root 'pgsql\bin') 'psql.exe'
+    if (-not (Test-Path -LiteralPath $psql)) { return $true }
+
+    $databaseUrl = $Env['DATABASE_URL']
+    if (-not $databaseUrl) { return $true }
+    $user = 'bookorbit'
+    $password = ''
+    if ($databaseUrl -match '^postgres(?:ql)?://([^:@/]+)(?::([^@]*))?@') {
+        $user = [System.Uri]::UnescapeDataString($Matches[1])
+        if ($Matches[2]) { $password = [System.Uri]::UnescapeDataString($Matches[2]) }
+    }
+    $previous = $env:PGPASSWORD
+    $env:PGPASSWORD = $password
+    try {
+        # A server that has just started accepts the socket before the databases are
+        # ready, so retry for a few seconds instead of failing on the first answer.
+        for ($i = 0; $i -lt 10; $i++) {
+            $stdout = Join-Path $LogDir ("pg-query-{0}.out" -f $PID)
+            $stderr = Join-Path $LogDir ("pg-query-{0}.err" -f $PID)
+            try {
+                $process = Start-Process -FilePath $psql `
+                    -ArgumentList @('-h', '127.0.0.1', '-p', "$PgPort", '-U', $user, '-d', 'postgres',
+                        '-tAc', 'select(1)', '-w', '-v', 'ON_ERROR_STOP=1') `
+                    -RedirectStandardOutput $stdout -RedirectStandardError $stderr -NoNewWindow -PassThru -Wait
+                $answer = ''
+                if (Test-Path -LiteralPath $stdout) { $answer = (Get-Content -LiteralPath $stdout -Raw -ErrorAction SilentlyContinue) }
+                if ($process.ExitCode -eq 0 -and "$answer".Trim() -eq '1') { return $true }
+            } finally {
+                Remove-Item -LiteralPath $stdout, $stderr -Force -ErrorAction SilentlyContinue
+            }
+            Start-Sleep -Milliseconds 700
+        }
+        return $false
+    } finally {
+        $env:PGPASSWORD = $previous
+    }
+}
+
 function Test-Health {
     try {
         $response = Invoke-WebRequest -Uri $HealthUrl -UseBasicParsing -TimeoutSec 4 -ErrorAction Stop
@@ -47,8 +149,36 @@ function Test-Health {
     }
 }
 
+function Get-ServerProcess {
+    $processes = @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -match 'dist[\\/]main\.js' })
+    if ($processes.Count -eq 0) { return $null }
+    return $processes[0]
+}
+
+function Save-ServerPid {
+    param([int]$ProcessId)
+    if ($ProcessId -le 0) { return }
+    [System.IO.File]::WriteAllText((Join-Path $LogDir 'server.pid'), "$ProcessId`r`n",
+        (New-Object System.Text.UTF8Encoding($false)))
+}
+
+function Get-LogTail {
+    param([string]$Path, [int]$Lines = 6)
+    if (-not (Test-Path -LiteralPath $Path)) { return @() }
+    return @(Get-Content -LiteralPath $Path -Tail $Lines -ErrorAction SilentlyContinue |
+        Where-Object { $_.Trim() } | ForEach-Object { '  ' + $_.Trim() })
+}
+
+if (-not (Test-Path -LiteralPath $EnvFile)) {
+    Write-Failure "bookorbit.env is missing in $Root. Copy bookorbit.env.example and fill in the secrets."
+    exit 1
+}
+
 if (Test-Health) {
-    Write-Host 'BookOrbit is already running.'
+    $existing = Get-ServerProcess
+    if ($existing) { Save-ServerPid -ProcessId $existing.ProcessId }
+    Write-Step 'BookOrbit is already running.'
     exit 0
 }
 
@@ -57,39 +187,89 @@ foreach ($key in $envValues.Keys) {
     [Environment]::SetEnvironmentVariable($key, $envValues[$key], 'Process')
 }
 
-& (Join-Path $Root 'start-postgres.ps1') | Out-Null
-if ($LASTEXITCODE -ne 0) {
-    Write-Host 'PostgreSQL did not start. See logs\postgres.log.' -ForegroundColor Red
+$pgData = Join-Path $Root 'pgdata'
+if (-not (Test-Path -LiteralPath (Join-Path $pgData 'PG_VERSION'))) {
+    Write-Failure "The database cluster is missing: $pgData"
     exit 1
 }
 
-Push-Location -LiteralPath $App
 try {
-    node dist/scripts/migrate.js *>> (Join-Path $LogDir 'migrate.log')
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host 'Database migration failed. See logs\migrate.log.' -ForegroundColor Red
+    if (Test-Port -Port $ServerPort) {
+        $running = Get-ServerProcess
+        if (-not $running) {
+            throw "Port $ServerPort is open, but no BookOrbit server process is running. Another program is using the port; close it and start BookOrbit again."
+        }
+        Write-Step "The BookOrbit server is starting up (PID $($running.ProcessId))."
+    }
+
+    if (-not (Get-PostgresProcess -PgData $pgData) -and -not (Test-Port -Port $PgPort)) {
+        Clear-StalePgPid -PgData $pgData
+    }
+
+    if (-not (Test-Port -Port $PgPort)) {
+        Write-Step 'Starting PostgreSQL...'
+        & (Join-Path $Root 'start-postgres.ps1')
+        if ($LASTEXITCODE -ne 0) {
+            Write-Failure "PostgreSQL did not start. See $pgData and logs\postgres.log."
+            exit 1
+        }
+    }
+
+    if (-not (Test-PgQuery -Env $envValues)) {
+        Write-Failure "PostgreSQL accepts connections on port $PgPort, but does not answer queries. See logs\postgres.log."
         exit 1
     }
-} finally {
-    Pop-Location
-}
 
-$node = (Get-Command node).Source
-Start-Process -FilePath $node `
-    -ArgumentList @('dist/main.js') `
-    -WorkingDirectory $App `
-    -WindowStyle Hidden `
-    -RedirectStandardOutput $OutLog `
-    -RedirectStandardError $ErrLog | Out-Null
+    if (-not (Get-ServerProcess)) {
+        Write-Step 'Applying database migrations...'
+        Push-Location -LiteralPath $App
+        try {
+            node dist/scripts/migrate.js *>> (Join-Path $LogDir 'migrate.log')
+            if ($LASTEXITCODE -ne 0) {
+                Write-Failure "Database migration failed. See logs\migrate.log."
+                foreach ($line in (Get-LogTail -Path (Join-Path $LogDir 'migrate.log'))) { Write-Host $line }
+                exit 1
+            }
+        } finally {
+            Pop-Location
+        }
 
-$deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-while ((Get-Date) -lt $deadline) {
-    Start-Sleep -Seconds 2
-    if (Test-Health) {
-        Write-Host 'BookOrbit started.'
-        exit 0
+        Write-Step 'Starting the BookOrbit server...'
+        $node = (Get-Command node -ErrorAction SilentlyContinue)
+        if (-not $node) {
+            Write-Failure 'Node.js was not found on PATH. Install Node.js 24 or add it to PATH.'
+            exit 1
+        }
+        $started = Start-Process -FilePath $node.Source `
+            -ArgumentList @('dist/main.js') `
+            -WorkingDirectory $App `
+            -WindowStyle Hidden `
+            -RedirectStandardOutput $OutLog `
+            -RedirectStandardError $ErrLog `
+            -PassThru
+        Save-ServerPid -ProcessId $started.Id
     }
-}
 
-Write-Host "BookOrbit did not answer within $TimeoutSeconds seconds. See logs\app.err.log." -ForegroundColor Red
-exit 1
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Seconds 2
+        if (Test-Health) {
+            $running = Get-ServerProcess
+            if ($running) { Save-ServerPid -ProcessId $running.ProcessId }
+            Write-Step 'BookOrbit started.'
+            exit 0
+        }
+        if (-not (Get-ServerProcess)) {
+            Write-Failure 'The BookOrbit server stopped during startup. See logs\app.err.log.'
+            foreach ($line in (Get-LogTail -Path $ErrLog)) { Write-Host $line }
+            exit 1
+        }
+    }
+
+    Write-Failure "BookOrbit did not answer within $TimeoutSeconds seconds. See logs\app.err.log."
+    foreach ($line in (Get-LogTail -Path $ErrLog)) { Write-Host $line }
+    exit 1
+} catch {
+    Write-Failure $_.Exception.Message
+    exit 1
+}

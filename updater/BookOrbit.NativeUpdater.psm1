@@ -145,16 +145,60 @@ function Test-BoPortOpen {
     }
 }
 
+function Get-BoPostgresState {
+    param($Paths)
+
+    $pidFile = Join-Path $Paths.PgData 'postmaster.pid'
+    $recordedPid = 0
+    if (Test-Path -LiteralPath $pidFile) {
+        try {
+            $recordedPid = [int]((Get-Content -LiteralPath $pidFile -TotalCount 1).Trim())
+        } catch {
+            $recordedPid = 0
+        }
+    }
+
+    $process = $null
+    if ($recordedPid -gt 0) {
+        $process = Get-Process -Id $recordedPid -ErrorAction SilentlyContinue |
+            Where-Object { $_.ProcessName -eq 'postgres' }
+    }
+    $ready = Test-BoPortOpen -Port 5433
+
+    return [pscustomobject]@{
+        PidFile    = $pidFile
+        RecordedPid = $recordedPid
+        Running    = [bool]$process
+        Listening  = $ready
+        Stale      = (-not $process -and $recordedPid -gt 0)
+    }
+}
+
+function Clear-BoStalePostgresFiles {
+    param($Paths)
+
+    $state = Get-BoPostgresState -Paths $Paths
+    if (-not $state.Stale) { return $false }
+    if ($state.Listening) {
+        throw "Port 5433 is open but no PostgreSQL process holds cluster $($Paths.PgData). Another program is using the port; stop it and start BookOrbit again."
+    }
+    Write-BoLog "Removing a stale postmaster.pid left by PID $($state.RecordedPid)." -Level 'WARN'
+    Remove-Item -LiteralPath $state.PidFile -Force -ErrorAction SilentlyContinue
+    return $true
+}
+
 function Start-BoPostgres {
     param($Paths)
+
+    New-Item -ItemType Directory -Path $Paths.Logs -Force | Out-Null
+    $logFile = Join-Path $Paths.Logs 'postgres.log'
+
+    Clear-BoStalePostgresFiles -Paths $Paths | Out-Null
 
     if (Test-BoPortOpen -Port 5433) {
         Write-BoLog 'PostgreSQL is already running.'
         return
     }
-
-    New-Item -ItemType Directory -Path $Paths.Logs -Force | Out-Null
-    $logFile = Join-Path $Paths.Logs 'postgres.log'
 
     Start-Process -FilePath (Join-Path $Paths.PgBin 'pg_ctl.exe') `
         -ArgumentList @('-D', $Paths.PgData, '-l', $logFile, '-w', 'start') `
@@ -167,6 +211,8 @@ function Start-BoPostgres {
             return
         }
     }
+    $tail = @(Get-Content -LiteralPath $logFile -Tail 8 -ErrorAction SilentlyContinue | Where-Object { $_.Trim() })
+    if ($tail.Count -gt 0) { Write-BoLog ($tail -join "`n") -Level 'ERROR' }
     throw "PostgreSQL did not start. See $logFile."
 }
 
@@ -174,6 +220,7 @@ function Stop-BoPostgres {
     param($Paths)
 
     if (-not (Test-BoPortOpen -Port 5433)) {
+        Clear-BoStalePostgresFiles -Paths $Paths | Out-Null
         Write-BoLog 'PostgreSQL is already stopped.'
         return
     }
@@ -262,6 +309,68 @@ function Find-BoPgTool {
     $onPath = Get-Command $Name -ErrorAction SilentlyContinue
     if ($onPath) { return $onPath.Source }
     return $null
+}
+
+function Test-BoPostgresQuery {
+    param($Paths, [hashtable]$Env, [int]$TimeoutSec = 15)
+
+    $db = Get-BoDatabaseSettings -Env $Env
+    $psql = Find-BoPgTool -Paths $Paths -Name 'psql'
+    if (-not $psql) { return $false }
+
+    $previous = $env:PGPASSWORD
+    $env:PGPASSWORD = $db.Password
+    try {
+        $output = & $psql -h $db.Host -p $db.Port -U $db.User -d $db.Name -tAc 'select count(*) from pg_catalog.pg_database' `
+            -v ON_ERROR_STOP=1 -w 2>&1
+        return ($LASTEXITCODE -eq 0 -and "$output" -match '^\s*\d+\s*$')
+    } catch {
+        return $false
+    } finally {
+        $env:PGPASSWORD = $previous
+    }
+}
+
+function Get-BoServerState {
+    param([string]$WorkDir, [int]$Port = 3000)
+
+    $pidFile = Join-Path $WorkDir 'logs\server.pid'
+    $recordedPid = 0
+    if (Test-Path -LiteralPath $pidFile) {
+        try { $recordedPid = [int]((Get-Content -LiteralPath $pidFile -TotalCount 1).Trim()) } catch { $recordedPid = 0 }
+    }
+
+    $process = $null
+    if ($recordedPid -gt 0) {
+        $process = Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.ProcessId -eq $recordedPid -and $_.CommandLine -match 'dist[\\/]main\.js' }
+    }
+    if (-not $process) {
+        $process = @(Get-BoServerProcesses) | Select-Object -First 1
+    }
+
+    return [pscustomobject]@{
+        PidFile    = $pidFile
+        RecordedPid = $recordedPid
+        Running    = [bool]$process
+        ProcessId  = $(if ($process) { $process.ProcessId } else { 0 })
+        Listening  = (Test-BoPortOpen -Port $Port)
+    }
+}
+
+function Write-BoServerPid {
+    param([string]$WorkDir, [int]$ProcessId)
+
+    $pidFile = Join-Path $WorkDir 'logs\server.pid'
+    $dir = Split-Path -Parent $pidFile
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    [System.IO.File]::WriteAllText($pidFile, "$ProcessId`r`n", (New-Object System.Text.UTF8Encoding($false)))
+}
+
+function Clear-BoServerPid {
+    param([string]$WorkDir)
+
+    Remove-Item -LiteralPath (Join-Path $WorkDir 'logs\server.pid') -Force -ErrorAction SilentlyContinue
 }
 
 function Invoke-BoDatabaseDump {
