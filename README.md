@@ -90,17 +90,28 @@ Measured on a laptop with the database on the system disk, from an idle state:
 
 | Step | Time |
 | --- | --- |
+| Desktop app until the Dashboard is shown, cold | about 22 s |
 | PowerShell host start | about 0.3 s |
 | `pg_ctl start` until the port listens | 1-2 s |
 | `pg_isready` / `psql select(1)` | under 1 s |
 | migrations (no pending work) | about 1 s |
-| Node server until the health endpoint answers | 20-25 s |
+| Node server until the health endpoint answers | 15-20 s |
+| Closing the window until every process is gone | about 2 s |
 
 The server dominates the total. It is the application itself starting (database pool,
-plugins, seed checks), not this runtime. Two settings help a cold start:
+plugins, seed checks), not this runtime. Three settings help a cold start:
 
-- disable the antivirus real-time scan for the `app\` and `pgdata\` folders, otherwise every
-  one of the thousands of module files is scanned on first start;
+- address the server as `127.0.0.1`, never as `localhost`. The server listens on IPv4 only,
+  while `localhost` resolves to IPv6 first, and every check that takes that path spends about
+  2.3 seconds before falling back;
+- exclude the `app\` and `pgdata\` folders from the antivirus real-time scan, otherwise every
+  one of the 44,000 module files is scanned on first start (run in an administrator shell):
+
+  ```powershell
+  Add-MpPreference -ExclusionPath 'C:\BookOrbitNative\app', 'C:\BookOrbitNative\pgdata'
+  ```
+
+  Undo with `Remove-MpPreference -ExclusionPath` and the same paths.
 - keep the database on a local SSD rather than a network or removable drive.
 
 ## Installer

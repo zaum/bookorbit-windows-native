@@ -29,7 +29,7 @@ $EnvFile = Join-Path $Root 'bookorbit.env'
 $LogDir = Join-Path $Root 'logs'
 $OutLog = Join-Path $LogDir 'app.log'
 $ErrLog = Join-Path $LogDir 'app.err.log'
-$HealthUrl = 'http://localhost:3000/api/v1/health'
+$HealthUrl = 'http://127.0.0.1:3000/api/v1/health'
 $PgPort = 5433
 $ServerPort = 3000
 
@@ -262,6 +262,7 @@ try {
             Write-Failure 'Node.js was not found on PATH. Install Node.js 24 or add it to PATH.'
             exit 1
         }
+        # The launcher shell must not kill the server when it exits: start it detached.
         $started = Start-Process -FilePath $node.Source `
             -ArgumentList @('dist/main.js') `
             -WorkingDirectory $App `
@@ -269,21 +270,36 @@ try {
             -RedirectStandardOutput $OutLog `
             -RedirectStandardError $ErrLog `
             -PassThru
+        $started.PriorityClass = 'Normal'
         Save-ServerPid -ProcessId $started.Id
     }
 
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    $knownPid = 0
+    $running = Get-ServerProcess
+    if ($running) { $knownPid = $running.ProcessId }
     while ((Get-Date) -lt $deadline) {
-        Start-Sleep -Seconds 2
+        Start-Sleep -Milliseconds 1000
         if (Test-Health) {
             $running = Get-ServerProcess
             if ($running) { Save-ServerPid -ProcessId $running.ProcessId }
             Write-Step 'BookOrbit started.'
             exit 0
         }
-        if (-not (Get-ServerProcess)) {
-            Write-Failure 'The BookOrbit server stopped during startup. See logs\app.err.log.'
+        $alive = $false
+        if ($knownPid -gt 0) {
+            $alive = [bool](Get-Process -Id $knownPid -ErrorAction SilentlyContinue)
+        } else {
+            $found = Get-ServerProcess
+            if ($found) { $knownPid = $found.ProcessId; $alive = $true }
+        }
+        if (-not $alive) {
+            # The parent (launcher, app) already went away: stop everything this run started.
+            Write-Failure 'The BookOrbit server stopped before it was healthy. Stopping the database too.'
             foreach ($line in (Get-LogTail -Path $ErrLog)) { Write-Host $line }
+            if (Test-Port -Port $PgPort) {
+                & (Join-Path $Root 'stop-bookorbit.ps1') -Quiet
+            }
             exit 1
         }
     }
