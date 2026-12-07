@@ -1,0 +1,21 @@
+{
+  "repository": "bookorbit/bookorbit",
+  "apiUrl": "https://api.github.com",
+  "tagPattern": "^v?(\\d+\\.\\d+\\.\\d+)$",
+  "check": {
+    "enabled": true
+  },
+  "update": {
+    "healthTimeoutSeconds": 240,
+    "keepBackups": 3
+  },
+  "build": {
+    "downloadUrl": "https://github.com/bookorbit/bookorbit/archive/refs/tags/{tag}.zip",
+    "nodeMinimumVersion": "24",
+    "pnpmVersion": "11.22.0"
+  },
+  "postgres": {
+    "dumpBeforeUpdate": true,
+    "restoreDatabaseOnRollback": true
+  }
+}

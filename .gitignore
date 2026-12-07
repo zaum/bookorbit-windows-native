@@ -1,0 +1,18 @@
+# Generated and runtime files that must never be committed.
+
+# Runtime environment with secrets.
+bookorbit.env
+
+# Update check results and logs.
+updater.state.json
+logs/
+backup/
+
+# Build intermediates of the updater.
+.updater/
+
+# Installed application and database: produced by the build and the first run.
+app/
+pgsql/
+pgdata/
+data/
