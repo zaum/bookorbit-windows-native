@@ -64,6 +64,11 @@ the library folder is only ever read.
 
 Every script prints what it does and exits non-zero on failure.
 
+## Installer
+
+[INSTALLER.md](INSTALLER.md) describes how this runtime could be shipped as a single
+Windows installer: package contents, wizard steps, layout, limitations and the work needed.
+
 ## Tests
 
 ```
