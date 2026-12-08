@@ -136,6 +136,46 @@ Three settings further help a cold start:
   Undo with `Remove-MpPreference -ExclusionPath 'C:\BookOrbitNative'`.
 - keep the database on a local SSD rather than a network or removable drive.
 
+## The moly.hu metadata provider
+
+`flyinpancake/bookorbit-moly-provider` is an optional metadata source for moly.hu, the
+Hungarian book community site. Upstream publishes it only as a container image
+(`ghcr.io/flyinpancake/bookorbit-moly-provider`): one statically linked Linux binary in a
+`scratch` image, listening on port 8080. A Linux binary does not run on Windows, but the
+source is Rust with pure-Rust dependencies, so it builds natively here.
+
+Build it once (needs the Rust toolchain with the MSVC target and the Visual Studio C++
+build tools):
+
+```powershell
+.\providers\build-moly-provider.ps1
+```
+
+The script clones `FlyinPancake/bookorbit-moly-provider`, applies the one fix Windows needs
+(the SIGTERM handler in `src\main.rs` is Unix-only, so it is behind `#[cfg(unix)]`; the
+Windows build waits for Ctrl+C only), builds the release executable and copies it to
+`providers\bookorbit-moly-provider.exe`. Add `-Update` to fetch the newest source first.
+
+The main start script starts it after the server and the stop script stops it, both
+best-effort: a provider that fails never stops BookOrbit. It reads the optional
+`MOLY_AUTH_TOKEN` from `bookorbit.env`, keeps its output in `logs\moly.log` and its pid in
+`logs\moly.pid`.
+
+Register it in BookOrbit under **Settings > Metadata > Providers > External providers >
+Add provider**:
+
+| Field | Value |
+| --- | --- |
+| Address | `http://127.0.0.1:8080` |
+| Authorization header | `Bearer <the MOLY_AUTH_TOKEN value>` (only when the token is set) |
+| Allow private address | on |
+
+Then enable it and add it to the field rules where moly.hu should be searched.
+
+The provider speaks the `book-metadata-provider` protocol on `/search`, `/book/{id}` and
+`/provider/info`, with an OpenAPI page at `/docs`. It scrapes moly.hu with at least 500 ms
+between requests (`MOLY_MIN_INTERVAL_MS`), so it needs internet access.
+
 ## Installer
 
 [INSTALLER.md](INSTALLER.md) describes how this runtime could be shipped as a single

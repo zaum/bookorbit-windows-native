@@ -61,6 +61,11 @@ if ($servers.Count -eq 0) {
 
 Remove-Item -LiteralPath (Join-Path $LogDir 'server.pid') -Force -ErrorAction SilentlyContinue
 
+$providerStop = Join-Path $Root 'providers\stop-moly-provider.ps1'
+if (Test-Path -LiteralPath $providerStop) {
+    & $providerStop -Quiet | Out-Null
+}
+
 if ($KeepDatabase) {
     Write-Step 'PostgreSQL left running.'
     exit 0

@@ -319,6 +319,20 @@ try {
         Save-ServerPid -ProcessId $started.Id
     }
 
+    # The metadata provider runs beside the server and is optional: a failure here is
+    # reported but does not fail the start, BookOrbit works without the moly.hu source.
+    $providerScript = Join-Path $Root 'providers\start-moly-provider.ps1'
+    if (Test-Path -LiteralPath $providerScript) {
+        try {
+            & $providerScript -Quiet
+            if ($LASTEXITCODE -ne 0) {
+                Write-Step 'The moly.hu provider did not start; BookOrbit starts without it.'
+            }
+        } catch {
+            Write-Step "The moly.hu provider was not started: $($_.Exception.Message)"
+        }
+    }
+
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     $knownPid = 0
     $running = Get-ServerProcess
