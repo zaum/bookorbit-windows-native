@@ -209,6 +209,20 @@ function Save-ServerPid {
         (New-Object System.Text.UTF8Encoding($false)))
 }
 
+function Start-MolyProvider {
+    # Optional: the provider is a separate service, and BookOrbit works without it.
+    $providerScript = Join-Path $Root 'providers\start-moly-provider.ps1'
+    if (-not (Test-Path -LiteralPath $providerScript)) { return }
+    try {
+        & $providerScript -Quiet
+        if ($LASTEXITCODE -ne 0) {
+            Write-Step 'The moly.hu provider did not start; BookOrbit runs without it.'
+        }
+    } catch {
+        Write-Step "The moly.hu provider was not started: $($_.Exception.Message)"
+    }
+}
+
 function Get-LogTail {
     param([string]$Path, [int]$Lines = 6)
     if (-not (Test-Path -LiteralPath $Path)) { return @() }
@@ -224,6 +238,9 @@ if (-not (Test-Path -LiteralPath $EnvFile)) {
 if (Test-Health) {
     $existing = Get-ServerProcess
     if ($existing) { Save-ServerPid -ProcessId $existing.ProcessId }
+    # The server can already be up from an earlier run while the provider is not, so the
+    # provider is ensured here too.
+    Start-MolyProvider
     Write-Step 'BookOrbit is already running.'
     exit 0
 }
@@ -321,17 +338,7 @@ try {
 
     # The metadata provider runs beside the server and is optional: a failure here is
     # reported but does not fail the start, BookOrbit works without the moly.hu source.
-    $providerScript = Join-Path $Root 'providers\start-moly-provider.ps1'
-    if (Test-Path -LiteralPath $providerScript) {
-        try {
-            & $providerScript -Quiet
-            if ($LASTEXITCODE -ne 0) {
-                Write-Step 'The moly.hu provider did not start; BookOrbit starts without it.'
-            }
-        } catch {
-            Write-Step "The moly.hu provider was not started: $($_.Exception.Message)"
-        }
-    }
+    Start-MolyProvider
 
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     $knownPid = 0

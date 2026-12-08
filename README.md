@@ -156,8 +156,9 @@ The script clones `FlyinPancake/bookorbit-moly-provider`, applies the one fix Wi
 Windows build waits for Ctrl+C only), builds the release executable and copies it to
 `providers\bookorbit-moly-provider.exe`. Add `-Update` to fetch the newest source first.
 
-The main start script starts it after the server and the stop script stops it, both
-best-effort: a provider that fails never stops BookOrbit. It reads the optional
+The desktop app and `start-bookorbit.bat` start it automatically on every run, also when
+the BookOrbit server is already up, and closing the window stops it along with everything
+else. Both are best-effort: a provider that fails never stops BookOrbit. It reads the optional
 `MOLY_AUTH_TOKEN` from `bookorbit.env`, keeps its output in `logs\moly.log` and its pid in
 `logs\moly.pid`.
 
